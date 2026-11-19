@@ -1,6 +1,8 @@
 .venv/
+venv/
 .env
 .env.*
 __pycache__/
 *.pyc
-counseling.db
+*.db
+.vscode/ss

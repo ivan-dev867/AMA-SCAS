@@ -29,6 +29,10 @@ app.config["SECRET_KEY"] = os.getenv("SECRET_KEY", "development-only-key")
 app.config["MAX_CONTENT_LENGTH"] = 3 * 1024 * 1024
 app.config["UPLOAD_FOLDER"] = Path(app.static_folder) / "uploads"
 
+# Create the SQLite file and ensure its schema exists as soon as Flask loads.
+startup_connection = initialize_database()
+startup_connection.close()
+
 def network_error_message():
     return "Error 1001: No internet connection detected. Please make sure your device is connected to the internet and try again."
 

@@ -7,19 +7,23 @@ import io
 import base64
 from pathlib import Path
 from email.message import EmailMessage
+from PIL import Image, ImageOps
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.backends.backend_pdf import PdfPages
 from datetime import date, timedelta
 from functools import wraps
-from flask import Flask, flash, redirect, render_template, request, session, url_for
+from flask import Flask, Response, flash, redirect, render_template, request, session, url_for
+from werkzeug.utils import secure_filename
 from database import initialize_database
 from password_security import hash_password, verify_password
 from email_config import load_smtp_credentials
 
 app = Flask(__name__)
 app.config["SECRET_KEY"] = os.getenv("SECRET_KEY", "development-only-key")
+app.config["MAX_CONTENT_LENGTH"] = 3 * 1024 * 1024
+app.config["UPLOAD_FOLDER"] = Path(app.static_folder) / "uploads"
 
 def db():
     connection = initialize_database()
@@ -129,12 +133,27 @@ def current_user():
 @app.context_processor
 def global_data():
     is_admin = False
+    is_staff = False
     if session.get("user_id"):
         connection = db()
         user = connection.execute("SELECT account_type FROM users WHERE id=?", (session["user_id"],)).fetchone()
         connection.close()
         is_admin = bool(user and user["account_type"].lower() == "admin")
-    return {"today": date.today().isoformat(), "is_admin": is_admin}
+        is_staff = bool(user and user["account_type"].lower() == "staff")
+    user_course = ""
+    if session.get("user_id") and not is_admin and not is_staff:
+        connection = db()
+        course_row = connection.execute("SELECT course FROM users WHERE id=?", (session["user_id"],)).fetchone()
+        connection.close()
+        user_course = (course_row["course"] or "").upper() if course_row else ""
+    return {"today": date.today().isoformat(), "is_admin": is_admin, "is_staff": is_staff, "user_course": user_course}
+
+@app.get("/course-theme.css")
+def course_theme_css():
+    user = current_user()
+    if user and user["account_type"].lower() == "student" and (user["course"] or "").upper() == "BSBA":
+        return Response(".topbar{border-bottom-color:#e3b72f!important}", mimetype="text/css")
+    return Response("", mimetype="text/css")
 
 @app.route("/")
 def index():
@@ -150,7 +169,8 @@ def login():
         if user and verify_password(request.form.get("password", ""), user["password"]):
             session["user_id"] = user["id"]
             session["user_name"] = user["name"]
-            return redirect(url_for("admin_dashboard" if user["account_type"].lower() == "admin" else "dashboard"))
+            role = user["account_type"].lower()
+            return redirect(url_for("admin_dashboard" if role == "admin" else "staff_dashboard" if role == "staff" else "dashboard"))
         flash("The email or password is incorrect.", "error")
     return render_template("login.html")
 
@@ -159,16 +179,22 @@ def register():
     if request.method == "POST":
         name, id_number = request.form.get("name", "").strip(), request.form.get("id_number", "").strip()
         email, password = request.form.get("email", "").strip().lower(), request.form.get("password", "")
+        account_type = request.form.get("account_type", "Student").strip().title()
+        course = request.form.get("course", "").strip().upper()
         if not all((name, id_number, email, password)):
             flash("Please complete every field.", "error")
         elif not re.fullmatch(r"[A-Za-z0-9._%+-]+@aclcbukidnon\.com", email):
             flash("Use your ACLC Bukidnon school email.", "error")
+        elif account_type not in {"Student", "Staff"}:
+            flash("Please select a valid account role.", "error")
+        elif account_type == "Student" and course not in {"BSIT", "BSBA"}:
+            flash("Select BSIT or BSBA as your course.", "error")
         elif len(password) < 8:
             flash("Your password must be at least 8 characters.", "error")
         else:
             connection = db()
             try:
-                connection.execute("INSERT INTO users (name,id_number,email,password,account_type) VALUES (?,?,?,?,?)", (name, id_number, email, hash_password(password), "Student"))
+                connection.execute("INSERT INTO users (name,id_number,email,password,account_type,course) VALUES (?,?,?,?,?,?)", (name, id_number, email, hash_password(password), account_type, course if account_type == "Student" else "Staff"))
                 connection.commit()
                 flash("Account created. You can now sign in.", "success")
                 return redirect(url_for("login"))
@@ -184,6 +210,8 @@ def dashboard():
     user_check = current_user()
     if user_check and user_check["account_type"].lower() == "admin":
         return redirect(url_for("admin_dashboard"))
+    if user_check and user_check["account_type"].lower() == "staff":
+        return redirect(url_for("staff_dashboard"))
     connection = db()
     user = connection.execute("SELECT * FROM users WHERE id = ?", (session["user_id"],)).fetchone()
     if request.method == "POST":
@@ -199,7 +227,88 @@ def dashboard():
             flash("Appointment request submitted successfully.", "success")
             return redirect(url_for("history"))
     connection.close()
-    return render_template("dashboard.html", user=user)
+    return render_template("dashboard.html", user=user, course=(user["course"] or "").upper())
+
+@app.route("/staff-dashboard", methods=["GET", "POST"])
+@login_required
+def staff_dashboard():
+    user = current_user()
+    if user["account_type"].lower() == "admin":
+        return redirect(url_for("admin_dashboard"))
+    if user["account_type"].lower() != "staff":
+        return redirect(url_for("dashboard"))
+    connection = db()
+    if request.method == "POST":
+        fields = {key: request.form.get(key, "").strip() for key in ("age", "gender", "date", "time", "reason")}
+        if not all(fields.values()) or not fields["age"].isdigit() or int(fields["age"]) < 1:
+            flash("Please complete the form with a valid age.", "error")
+        elif fields["date"] < date.today().isoformat():
+            flash("Please choose a future appointment date.", "error")
+        else:
+            connection.execute("""INSERT INTO bookings (user_id,name,age,gender,course,year_level,section,date,time,place,reason,status)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""", (user["id"], user["name"], int(fields["age"]), fields["gender"], "Staff", "Staff", "Staff", fields["date"], fields["time"], "Counseling Office", fields["reason"], "Pending"))
+            connection.commit()
+            connection.close()
+            flash("Appointment request submitted successfully.", "success")
+            return redirect(url_for("history"))
+    connection.close()
+    return render_template("staff_dashboard.html", user=user)
+
+@app.route("/profile", methods=["GET", "POST"])
+@login_required
+def profile():
+    user = current_user()
+    if user["account_type"].lower() == "admin":
+        return redirect(url_for("admin_dashboard"))
+    if request.method == "POST":
+        name = request.form.get("name", "").strip()
+        id_number = request.form.get("id_number", "").strip()
+        email = request.form.get("email", "").strip().lower()
+        age_text = request.form.get("age", "").strip()
+        birthday = request.form.get("birthday", "").strip()
+        course = request.form.get("course", "").strip()
+        section = request.form.get("section", "").strip()
+        cropped_photo = request.form.get("cropped_photo", "")
+        if not all((name, id_number, email, age_text, birthday)) or not age_text.isdigit() or not re.fullmatch(r"[A-Za-z0-9._%+-]+@aclcbukidnon\.com", email):
+            flash("Enter valid profile details, age, birthday, and ACLC Bukidnon email.", "error")
+        else:
+            connection = db()
+            try:
+                photo_name = user["profile_photo"] if "profile_photo" in user.keys() else None
+                if cropped_photo:
+                    import re as regex
+                    match = regex.fullmatch(r"data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)", cropped_photo)
+                    if not match:
+                        flash("Please select and crop a valid PNG, JPG, or WEBP photo.", "error")
+                        return redirect(url_for("profile", edit=1))
+                    import base64
+                    image_bytes = base64.b64decode(match.group(2), validate=True)
+                    app.config["UPLOAD_FOLDER"].mkdir(parents=True, exist_ok=True)
+                    photo_name = f"profile_{user['id']}.jpg"
+                    image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+                    image = ImageOps.fit(image, (512, 512), method=Image.Resampling.LANCZOS)
+                    image.save(app.config["UPLOAD_FOLDER"] / photo_name, format="JPEG", quality=90)
+                    try:
+                        connection.execute("ALTER TABLE users ADD COLUMN profile_photo TEXT")
+                    except sqlite3.OperationalError:
+                        pass
+                try:
+                    connection.execute("UPDATE users SET name=?, id_number=?, email=?, profile_photo=?, age=?, birthday=?, course=?, section=? WHERE id=?", (name, id_number, email, photo_name, int(age_text), birthday, course, section, user["id"]))
+                except sqlite3.OperationalError:
+                    try:
+                        connection.execute("ALTER TABLE users ADD COLUMN profile_photo TEXT")
+                    except sqlite3.OperationalError:
+                        pass
+                    connection.execute("UPDATE users SET name=?, id_number=?, email=?, profile_photo=?, age=?, birthday=?, course=?, section=? WHERE id=?", (name, id_number, email, photo_name, int(age_text), birthday, course, section, user["id"]))
+                connection.commit()
+                session["user_name"] = name
+                flash("Your profile was updated.", "success")
+                return redirect(url_for("profile"))
+            except sqlite3.IntegrityError:
+                flash("That email address is already in use.", "error")
+            finally:
+                connection.close()
+    return render_template("profile.html", user=current_user(), editing=request.args.get("edit") == "1")
 
 @app.route("/history")
 @login_required
@@ -260,6 +369,11 @@ def admin_statistics():
     reasons = connection.execute("SELECT reason, COUNT(*) AS total FROM bookings GROUP BY reason ORDER BY total DESC").fetchall()
     student_reasons = connection.execute("SELECT reason, COUNT(*) AS total FROM bookings JOIN users ON users.id=bookings.user_id WHERE users.account_type='Student' GROUP BY reason ORDER BY total DESC").fetchall()
     staff_reasons = connection.execute("SELECT reason, COUNT(*) AS total FROM bookings JOIN users ON users.id=bookings.user_id WHERE users.account_type='Staff' GROUP BY reason ORDER BY total DESC").fetchall()
+    year_reason_rows = {}
+    for year in range(1, 5):
+        year_reason_rows[year] = connection.execute("""SELECT reason, COUNT(*) AS total FROM bookings
+            JOIN users ON users.id=bookings.user_id WHERE users.account_type='Student'
+            AND year_level=? GROUP BY reason ORDER BY total DESC""", (str(year),)).fetchall()
     connection.close()
     def make_chart(rows, title):
         if not rows:
@@ -279,7 +393,8 @@ def admin_statistics():
         plt.close(figure)
         return base64.b64encode(image.getvalue()).decode("ascii")
     year_rows = [{"reason": f"Year {row['year_level']}", "total": row["total"]} for row in by_year]
-    return render_template("admin_statistics.html", by_year=by_year, student_total=student_total, staff_total=staff_total, overall=overall,
+    year_stats = {year: {"chart": make_chart(rows, f"Year {year} Appointments by Reason"), "total": sum(row["total"] for row in rows), "common": rows[0] if rows else None} for year, rows in year_reason_rows.items()}
+    return render_template("admin_statistics.html", by_year=by_year, student_total=student_total, staff_total=staff_total, overall=overall, year_stats=year_stats,
                            year_chart=make_chart(year_rows, "Students by Year Level"), student_chart=make_chart(student_reasons, "Student Appointments by Reason"), staff_chart=make_chart(staff_reasons, "Staff Appointments by Reason"),
                            common_year=year_rows[0] if year_rows else None, common_student=student_reasons[0] if student_reasons else None, common_staff=staff_reasons[0] if staff_reasons else None)
 

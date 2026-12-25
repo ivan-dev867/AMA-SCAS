@@ -1,0 +1,6 @@
+.admin-content{position:relative;isolation:isolate}
+.admin-content::before{content:"";position:fixed;z-index:-1;pointer-events:none;top:56%;left:calc(50% + 125px);transform:translate(-50%,-50%);width:min(62vw,700px);height:min(62vw,700px);background:url("download.jpg") center/contain no-repeat;opacity:.14}
+.admin-content .booking-card{background:rgba(255,255,255,.68);backdrop-filter:blur(2px)}
+.admin-content .appointment{background:rgba(238,246,252,.72)}
+.admin-content .stat-card{background-color:rgba(255,255,255,.75)}
+@media(max-width:760px){.admin-content::before{left:50%;width:90vw;height:90vw;opacity:.1}}

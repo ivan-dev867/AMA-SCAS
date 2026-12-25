@@ -46,6 +46,12 @@ def initialize_database(connection=None):
     if "gender" not in booking_columns:
         cursor.execute("ALTER TABLE bookings ADD COLUMN gender TEXT DEFAULT 'N/A'")
 
+    cursor.execute("PRAGMA table_info(users)")
+    user_columns = {column[1] for column in cursor.fetchall()}
+    for column, definition in (("age", "INTEGER"), ("birthday", "TEXT"), ("course", "TEXT"), ("section", "TEXT")):
+        if column not in user_columns:
+            cursor.execute(f"ALTER TABLE users ADD COLUMN {column} {definition}")
+
     migrate_plaintext_passwords(connection)
     connection.commit()
     return connection

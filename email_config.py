@@ -10,7 +10,7 @@ def load_smtp_credentials():
             if not line or line.startswith("#"):
                 continue
             key, separator, value = line.partition("=")
-            if separator and key.strip() in {"SMTP_EMAIL", "SMTP_APP_PASSWORD"}:
+            if separator and key.strip() in {"SMTP_EMAIL", "SMTP_APP_PASSWORD", "SMTP_ADMIN_EMAIL"}:
                 os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
 
     email = os.getenv("SMTP_EMAIL")

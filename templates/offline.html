@@ -1,0 +1,19 @@
+﻿<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Connection required · AMA SCAS</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <main class="offline-page">
+    <section class="offline-card" role="alert">
+      <p class="eyebrow">AMA STUDENT COUNSELING APPOINTMENT SYSTEM</p>
+      <h1>Internet connection required</h1>
+      <p>{{ error_message }}</p>
+      <button type="button" onclick="window.location.reload()">Try again</button>
+    </section>
+  </main>
+</body>
+</html>

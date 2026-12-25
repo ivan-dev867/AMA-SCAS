@@ -1,10 +1,15 @@
 import re
 import os
+import random
 import sqlite3
 import smtplib
 import ssl
+import socket
+import time
+import urllib.request
 import io
 import base64
+from html import escape
 from pathlib import Path
 from email.message import EmailMessage
 from PIL import Image, ImageOps
@@ -12,10 +17,9 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.backends.backend_pdf import PdfPages
-from datetime import date, timedelta
+from datetime import date, timedelta, datetime
 from functools import wraps
 from flask import Flask, Response, flash, redirect, render_template, request, session, url_for
-from werkzeug.utils import secure_filename
 from database import initialize_database
 from password_security import hash_password, verify_password
 from email_config import load_smtp_credentials
@@ -24,6 +28,51 @@ app = Flask(__name__)
 app.config["SECRET_KEY"] = os.getenv("SECRET_KEY", "development-only-key")
 app.config["MAX_CONTENT_LENGTH"] = 3 * 1024 * 1024
 app.config["UPLOAD_FOLDER"] = Path(app.static_folder) / "uploads"
+
+def network_error_message():
+    return "Error 1001: No internet connection detected. Please make sure your device is connected to the internet and try again."
+
+_connectivity_state = {"checked_at": 0.0, "online": None}
+
+def internet_available():
+    """Check general internet reachability, caching the result for 10 seconds."""
+    now = time.monotonic()
+    if _connectivity_state["online"] is not None and now - _connectivity_state["checked_at"] < 10:
+        return _connectivity_state["online"]
+    try:
+        probe = urllib.request.Request("https://www.gstatic.com/generate_204", method="HEAD")
+        with urllib.request.urlopen(probe, timeout=2) as response:
+            online = response.status in (200, 204)
+    except (OSError, TimeoutError, urllib.error.URLError):
+        online = False
+    _connectivity_state.update(checked_at=now, online=online)
+    return online
+
+@app.before_request
+def require_internet_connection():
+    if request.endpoint == "static":
+        return None
+    if not internet_available():
+        return render_template("offline.html", error_message=network_error_message()), 503
+    return None
+
+def email_failure_message(error, fallback):
+    if isinstance(error, (socket.gaierror, socket.timeout, TimeoutError, ConnectionError, OSError)):
+        return network_error_message()
+    return fallback
+
+def week_bounds(day):
+    start = day - timedelta(days=day.weekday())
+    return start.isoformat(), (start + timedelta(days=7)).isoformat()
+
+def weekly_booking_count(connection, user_id, target_date, exclude_id=None):
+    day = date.fromisoformat(target_date)
+    start, end = week_bounds(day)
+    return connection.execute("SELECT COUNT(*) FROM bookings WHERE user_id=? AND date>=? AND date<? AND status!='Cancelled' AND (? IS NULL OR id!=?)", (user_id, start, end, exclude_id, exclude_id)).fetchone()[0]
+
+def admin_notice_address():
+    sender_email = load_smtp_credentials()[0]
+    return os.getenv("SMTP_ADMIN_EMAIL") or sender_email
 
 def db():
     connection = initialize_database()
@@ -174,6 +223,29 @@ def login():
         flash("The email or password is incorrect.", "error")
     return render_template("login.html")
 
+@app.post("/register/send-code")
+def send_registration_code():
+    email = request.form.get("email", "").strip().lower()
+    if not re.fullmatch(r"[A-Za-z0-9._%+-]+@aclcbukidnon\.com", email):
+        return {"ok": False, "message": "Enter a valid ACLC Bukidnon email first."}, 400
+    connection = db()
+    exists = connection.execute("SELECT 1 FROM users WHERE email=?", (email,)).fetchone()
+    connection.close()
+    if exists:
+        return {"ok": False, "message": "That email is already registered."}, 409
+    code = f"{random.randint(0, 999999):06d}"
+    session["registration_code"] = code
+    session["registration_email"] = email
+    session["registration_expiry"] = (datetime.now() + timedelta(minutes=5)).timestamp()
+    try:
+        send_student_notice(email, "AMA SCAS email verification code", f"Your verification code is {code}. It expires in 5 minutes.")
+    except Exception as error:
+        session.pop("registration_code", None)
+        session.pop("registration_email", None)
+        session.pop("registration_expiry", None)
+        return {"ok": False, "message": email_failure_message(error, "Could not send the code. Check SMTP settings and try again.")}, 503
+    return {"ok": True, "message": "Verification code sent. It expires in 5 minutes."}
+
 @app.route("/register", methods=["GET", "POST"])
 def register():
     if request.method == "POST":
@@ -181,6 +253,7 @@ def register():
         email, password = request.form.get("email", "").strip().lower(), request.form.get("password", "")
         account_type = request.form.get("account_type", "Student").strip().title()
         course = request.form.get("course", "").strip().upper()
+        code = request.form.get("verification_code", "").strip()
         if not all((name, id_number, email, password)):
             flash("Please complete every field.", "error")
         elif not re.fullmatch(r"[A-Za-z0-9._%+-]+@aclcbukidnon\.com", email):
@@ -191,11 +264,17 @@ def register():
             flash("Select BSIT or BSBA as your course.", "error")
         elif len(password) < 8:
             flash("Your password must be at least 8 characters.", "error")
+        elif (session.get("registration_email") != email or session.get("registration_code") != code
+              or datetime.now().timestamp() > session.get("registration_expiry", 0)):
+            flash("Verify your email with a valid code that has not expired.", "error")
         else:
             connection = db()
             try:
                 connection.execute("INSERT INTO users (name,id_number,email,password,account_type,course) VALUES (?,?,?,?,?,?)", (name, id_number, email, hash_password(password), account_type, course if account_type == "Student" else "Staff"))
                 connection.commit()
+                session.pop("registration_code", None)
+                session.pop("registration_email", None)
+                session.pop("registration_expiry", None)
                 flash("Account created. You can now sign in.", "success")
                 return redirect(url_for("login"))
             except sqlite3.IntegrityError:
@@ -220,11 +299,17 @@ def dashboard():
             flash("Please complete the form with a valid age.", "error")
         elif fields["date"] < date.today().isoformat():
             flash("Please choose a future appointment date.", "error")
+        elif weekly_booking_count(connection, user["id"], fields["date"]) >= 3:
+            flash("You already have 3 appointments in that week. Choose another week.", "error")
         else:
             connection.execute("""INSERT INTO bookings (user_id,name,age,gender,course,year_level,section,date,time,place,reason,status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""", (user["id"], user["name"], int(fields["age"]), fields["gender"], fields["course"], fields["section"][:1], fields["section"], fields["date"], fields["time"], "Counseling Office", fields["reason"], "Pending"))
             connection.commit()
             connection.close()
-            flash("Appointment request submitted successfully.", "success")
+            try:
+                send_student_notice(admin_notice_address(), "New student appointment request", f"A new appointment request was submitted.\n\nStudent: {user['name']}\nEmail: {user['email']}\nCourse: {fields['course']}\nSection: {fields['section']}\nDate: {fields['date']}\nTime: {fields['time']}\nReason: {fields['reason']}\nStatus: Pending")
+                flash("Appointment request submitted. The administrator was notified.", "success")
+            except Exception as error:
+                flash(email_failure_message(error, "Appointment request was saved, but the administrator email could not be sent."), "warning")
             return redirect(url_for("history"))
     connection.close()
     return render_template("dashboard.html", user=user, course=(user["course"] or "").upper())
@@ -244,12 +329,18 @@ def staff_dashboard():
             flash("Please complete the form with a valid age.", "error")
         elif fields["date"] < date.today().isoformat():
             flash("Please choose a future appointment date.", "error")
+        elif weekly_booking_count(connection, user["id"], fields["date"]) >= 3:
+            flash("You already have 3 appointments in that week. Choose another week.", "error")
         else:
             connection.execute("""INSERT INTO bookings (user_id,name,age,gender,course,year_level,section,date,time,place,reason,status)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""", (user["id"], user["name"], int(fields["age"]), fields["gender"], "Staff", "Staff", "Staff", fields["date"], fields["time"], "Counseling Office", fields["reason"], "Pending"))
             connection.commit()
             connection.close()
-            flash("Appointment request submitted successfully.", "success")
+            try:
+                send_student_notice(admin_notice_address(), "New staff appointment request", f"A new appointment request was submitted.\n\nStaff: {user['name']}\nEmail: {user['email']}\nDate: {fields['date']}\nTime: {fields['time']}\nReason: {fields['reason']}\nStatus: Pending")
+                flash("Appointment request submitted. The administrator was notified.", "success")
+            except Exception as error:
+                flash(email_failure_message(error, "Appointment request was saved, but the administrator email could not be sent."), "warning")
             return redirect(url_for("history"))
     connection.close()
     return render_template("staff_dashboard.html", user=user)
@@ -320,6 +411,43 @@ def history():
     bookings = connection.execute("SELECT * FROM bookings WHERE user_id = ? ORDER BY id DESC", (session["user_id"],)).fetchall()
     connection.close()
     return render_template("history.html", bookings=bookings)
+
+@app.route("/booking/<int:booking_id>/edit", methods=["GET", "POST"])
+@login_required
+def edit_booking(booking_id):
+    user = current_user()
+    if user["account_type"].lower() == "admin":
+        return redirect(url_for("admin_dashboard"))
+    connection = db()
+    booking = connection.execute("SELECT * FROM bookings WHERE id=? AND user_id=?", (booking_id, user["id"])).fetchone()
+    if not booking:
+        connection.close()
+        flash("Appointment not found.", "error")
+        return redirect(url_for("history"))
+    if request.method == "POST":
+        fields = {key: request.form.get(key, "").strip() for key in ("date", "time", "reason")}
+        is_student = user["account_type"].lower() == "student"
+        section = request.form.get("section", "").strip() if is_student else booking["section"]
+        if not all(fields.values()) or (is_student and not section):
+            flash("Complete all appointment details.", "error")
+        elif fields["date"] < date.today().isoformat():
+            flash("Choose a future appointment date.", "error")
+        elif weekly_booking_count(connection, user["id"], fields["date"], booking_id) >= 3:
+            flash("You already have 3 appointments in that week. Choose another week.", "error")
+        else:
+            connection.execute("UPDATE bookings SET date=?,time=?,reason=?,section=? WHERE id=? AND user_id=?", (fields["date"], fields["time"], fields["reason"], section, booking_id, user["id"]))
+            connection.commit()
+            connection.close()
+            try:
+                sender_email = load_smtp_credentials()[0]
+                admin_email = os.getenv("SMTP_ADMIN_EMAIL") or sender_email
+                send_student_notice(admin_email, "Appointment edited by a user", f"{user['name']} ({user['email']}, {user['account_type']}) edited appointment #{booking_id}.\nNew date: {fields['date']}\nNew time: {fields['time']}\nReason: {fields['reason']}\nSection: {section}")
+                flash("Appointment updated and administrator notified.", "success")
+            except Exception as error:
+                flash(email_failure_message(error, "Appointment updated, but the administrator email could not be sent."), "warning")
+            return redirect(url_for("history"))
+    connection.close()
+    return render_template("edit_booking.html", booking=booking, user=user, is_student=user["account_type"].lower() == "student")
 
 @app.route("/admin")
 @admin_required
@@ -428,6 +556,18 @@ def send_student_notice(receiver, subject, message):
     mail["From"] = email
     mail["To"] = receiver
     mail.set_content(message)
+    safe_subject = escape(subject)
+    safe_message = "<br>".join(escape(line) if line else "&nbsp;" for line in message.splitlines())
+    html_body = f"""<!doctype html><html><body style="margin:0;background:#f2f5fa;font-family:Arial,sans-serif;color:#193654;padding:28px 12px">
+    <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:620px;margin:auto;background:#fff;border:1px solid #dbe5ef;border-radius:14px;overflow:hidden">
+    <tr><td style="background:#16006b;padding:24px 30px;border-bottom:5px solid #e3b72f;color:#fff">
+    <div style="font-size:12px;letter-spacing:2px;font-weight:bold;color:#dce7ff">ACLC COLLEGE · BUKIDNON</div>
+    <div style="font-size:22px;font-weight:bold;margin-top:8px">Student Counseling Appointment System</div></td></tr>
+    <tr><td style="padding:30px"><div style="font-size:20px;font-weight:bold;color:#173b68;margin-bottom:18px">{safe_subject}</div>
+    <div style="font-size:15px;line-height:1.75;color:#354b63">{safe_message}</div>
+    <div style="margin-top:26px;padding:14px 16px;background:#eef6fc;border-left:4px solid #1769aa;border-radius:5px;font-size:13px;color:#526b82">This message was sent by the AMA Student Counseling Appointment System. Please do not reply with sensitive personal information.</div></td></tr>
+    <tr><td style="padding:17px 30px;background:#f7f9fc;border-top:1px solid #e5ebf1;color:#738399;font-size:11px">ACLC College–Bukidnon · Counseling Services</td></tr></table></body></html>"""
+    mail.add_alternative(html_body, subtype="html")
     context = ssl.create_default_context()
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=context, timeout=15) as smtp:
         smtp.login(email, password)
@@ -451,7 +591,12 @@ def update_booking_status(booking_id):
         flash("Booking not found.", "error")
     else:
         flash(f"Booking marked {status.lower()}.", "success")
-    return redirect(url_for("admin_dashboard"))
+        if booking["status"] != status:
+            try:
+                send_student_notice(booking["email"], f"Your appointment status is now {status}", f"Hello {booking['name']},\n\nYour appointment for {booking['date']} at {booking['time']} is now {status}.\nReason: {booking['reason']}\n\nAMA Student Counseling Appointment System")
+            except Exception as error:
+                flash(email_failure_message(error, "Status saved, but the student/staff email could not be sent."), "warning")
+    return redirect(request.referrer or url_for("admin_dashboard"))
 
 @app.post("/admin/notify-student")
 @admin_required
@@ -476,9 +621,9 @@ def notify_student():
     try:
         send_student_notice(student_email, "Update to your counseling appointment", f"Hello {student['name']},\n\nYour counseling appointment needs an update.\n\nReason from the administrator: {reason}{schedule_text}\nPlease reply to this email or submit a new appointment request if needed.\n\nACLC Student Counseling System")
         flash("The student was notified by email and pending bookings were cancelled.", "success")
-    except Exception:
-        flash("The booking was updated, but the SMTP email could not be sent. Check /smtp/health.", "warning")
-    return redirect(url_for("admin_dashboard"))
+    except Exception as error:
+        flash(email_failure_message(error, "The booking was updated, but the SMTP email could not be sent. Check /smtp/health."), "warning")
+    return redirect(request.referrer or url_for("admin_cancellations"))
 
 @app.get("/smtp/health")
 def smtp_health():
@@ -490,18 +635,38 @@ def smtp_health():
             smtp.ehlo()
             smtp.login(email, password)
         return {"ok": True, "message": "SMTP SSL handshake and authentication succeeded."}
-    except Exception as error:
-        app.logger.warning("SMTP health check failed: %s", error)
-        return {"ok": False, "message": "SMTP handshake failed. Check SMTP_EMAIL, SMTP_APP_PASSWORD, port 465, and app-password settings."}, 503
+    except RuntimeError:
+        return {"ok": False, "message": "SMTP_EMAIL or SMTP_APP_PASSWORD is missing from the environment."}, 503
+    except smtplib.SMTPAuthenticationError:
+        return {"ok": False, "message": "Gmail rejected SMTP authentication. Check the sender address and app password."}, 503
+    except (ssl.SSLError, smtplib.SMTPNotSupportedError):
+        return {"ok": False, "message": "The secure SMTP handshake failed. Check network access and Gmail SMTP port 465."}, 503
+    except (socket.timeout, TimeoutError, OSError):
+        return {"ok": False, "message": "Could not reach smtp.gmail.com on port 465. Check network access or firewall settings."}, 503
+    except Exception:
+        app.logger.exception("SMTP health check failed")
+        return {"ok": False, "message": "SMTP health check failed unexpectedly. Check the Flask server log."}, 503
 
 @app.post("/booking/<int:booking_id>/cancel")
 @login_required
 def cancel_booking(booking_id):
     connection = db()
-    connection.execute("UPDATE bookings SET status='Cancelled' WHERE id=? AND user_id=? AND status != 'Cancelled'", (booking_id, session["user_id"]))
+    user = current_user()
+    booking = connection.execute("SELECT * FROM bookings WHERE id=? AND user_id=? AND status!='Cancelled'", (booking_id, session["user_id"])).fetchone()
+    if booking:
+        connection.execute("UPDATE bookings SET status='Cancelled' WHERE id=? AND user_id=?", (booking_id, session["user_id"]))
     connection.commit()
     connection.close()
-    flash("Appointment cancelled.", "success")
+    if booking:
+        try:
+            sender_email = load_smtp_credentials()[0]
+            admin_email = os.getenv("SMTP_ADMIN_EMAIL") or sender_email
+            send_student_notice(admin_email, "Appointment cancellation requested", f"{user['name']} ({user['email']}, {user['account_type']}) cancelled appointment #{booking_id}.\nDate: {booking['date']}\nTime: {booking['time']}\nReason: {booking['reason']}")
+            flash("Appointment cancelled and administrator notified.", "success")
+        except Exception as error:
+            flash(email_failure_message(error, "Appointment cancelled, but the administrator email could not be sent."), "warning")
+    else:
+        flash("Appointment not found or already cancelled.", "warning")
     return redirect(url_for("history"))
 
 @app.route("/logout")

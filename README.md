@@ -20,6 +20,10 @@ The project demonstrates how a web based workflow can organize counseling reques
 - Separate Admin, Student, and Staff dashboards selected by account role.
 - Student registration with BSIT or BSBA course selection.
 - Student and Staff appointment forms and appointment history.
+- Email verification during account creation; verification codes expire after five minutes.
+- A maximum of three non-cancelled bookings per account in any Monday-to-Sunday appointment week.
+- Student and Staff cancellation/edit notices sent to the administrator.
+- Email updates to students and staff when an administrator changes an appointment status.
 - Student profile editing with photo upload, crop, zoom, and reposition controls.
 - Student dashboard watermarks that use the matching BSIT or BSBA logo.
 - Admin booking views with appointment status updates and cancellation notices.
@@ -46,7 +50,7 @@ Install dependencies:
 pip install -r requirements.txt
 ```
 
-Create `.env` from `.env.example` and set a private `SECRET_KEY` plus your SMTP email and app password.
+Create `.env` from `.env.example` and set a private `SECRET_KEY`, `SMTP_EMAIL`, `SMTP_APP_PASSWORD`, and `SMTP_ADMIN_EMAIL`.
 
 For local testing, create demo accounts and sample data:
 

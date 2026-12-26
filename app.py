@@ -89,7 +89,7 @@ def ensure_demo_accounts():
     connection = db()
     demo_accounts = [
         ("System Administrator", "ADMIN-001", "admin@aclcbukidnon.com", "Admin@123", "Admin"),
-        ("Sample Student", "02-00-0001", "student@aclcbukidnon.com", "Student@123", "Student"),
+        ("Sample Student", "02-00-0001", "it.student@aclcbukidnon.com", "Student@123", "Student"),
     ]
     for name, id_number, email, password, account_type in demo_accounts:
         connection.execute("""INSERT INTO users (name,id_number,email,password,account_type)
@@ -97,13 +97,13 @@ def ensure_demo_accounts():
             name=excluded.name, id_number=excluded.id_number,
             password=excluded.password, account_type=excluded.account_type""",
             (name, id_number, email, hash_password(password), account_type))
-    student = connection.execute("SELECT id,name FROM users WHERE email=?", ("student@aclcbukidnon.com",)).fetchone()
+    student = connection.execute("SELECT id,name FROM users WHERE email=?", ("it.student@aclcbukidnon.com",)).fetchone()
     if connection.execute("SELECT COUNT(*) FROM bookings").fetchone()[0] == 0 and student:
         examples = [
             ("Academic Concerns", "Pending", 20, "BSIT", "2A", "09:00 AM"),
-            ("Mental Health Support", "Approved", 21, "BSBA", "3B", "10:00 AM"),
+            ("Mental Health Support", "Approved", 21, "BSIT", "3B", "10:00 AM"),
             ("Career Guidance", "Pending", 19, "BSIT", "1C", "01:00 PM"),
-            ("Personal Issues", "Declined", 22, "BSBA", "4A", "02:00 PM"),
+            ("Personal Issues", "Cancelled", 22, "BSIT", "4A", "02:00 PM"),
             ("Financial Stress", "Cancelled", 20, "BSIT", "2B", "03:00 PM"),
         ]
         for offset, (reason, status, age, course, section, time) in enumerate(examples, 1):
@@ -123,7 +123,7 @@ def ensure_demo_accounts():
     demo_booking_count = connection.execute("SELECT COUNT(*) FROM bookings WHERE user_id IN (%s)" % ",".join("?" * len(demo_student_ids)), demo_student_ids).fetchone()[0]
     if demo_booking_count < len(sample_names):
         reasons = ["Academic Concerns", "Mental Health Support", "Career Guidance", "Personal Issues", "Financial Stress", "Other", "Academic Concerns"]
-        statuses = ["Pending", "Approved", "Pending", "Approved", "Declined", "Cancelled", "Pending"]
+        statuses = ["Pending", "Approved", "Pending", "Approved", "Cancelled", "Cancelled", "Pending"]
         for index, user_id in enumerate(demo_student_ids):
             exists = connection.execute("SELECT 1 FROM bookings WHERE user_id=?", (user_id,)).fetchone()
             if not exists:
@@ -298,7 +298,7 @@ def dashboard():
     connection = db()
     user = connection.execute("SELECT * FROM users WHERE id = ?", (session["user_id"],)).fetchone()
     if request.method == "POST":
-        fields = {key: request.form.get(key, "").strip() for key in ("age", "gender", "course", "section", "date", "time", "reason")}
+        fields = {key: request.form.get(key, "").strip() for key in ("age", "gender", "section", "date", "time", "reason")}
         if not all(fields.values()) or not fields["age"].isdigit() or int(fields["age"]) < 1:
             flash("Please complete the form with a valid age.", "error")
         elif fields["date"] < date.today().isoformat():
@@ -306,11 +306,11 @@ def dashboard():
         elif weekly_booking_count(connection, user["id"], fields["date"]) >= 3:
             flash("You already have 3 appointments in that week. Choose another week.", "error")
         else:
-            connection.execute("""INSERT INTO bookings (user_id,name,age,gender,course,year_level,section,date,time,place,reason,status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""", (user["id"], user["name"], int(fields["age"]), fields["gender"], fields["course"], fields["section"][:1], fields["section"], fields["date"], fields["time"], "Counseling Office", fields["reason"], "Pending"))
+            connection.execute("""INSERT INTO bookings (user_id,name,age,gender,course,year_level,section,date,time,place,reason,status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""", (user["id"], user["name"], int(fields["age"]), fields["gender"], user["course"], fields["section"][:1], fields["section"], fields["date"], fields["time"], "Counseling Office", fields["reason"], "Pending"))
             connection.commit()
             connection.close()
             try:
-                send_student_notice(admin_notice_address(), "New student appointment request", f"A new appointment request was submitted.\n\nStudent: {user['name']}\nEmail: {user['email']}\nCourse: {fields['course']}\nSection: {fields['section']}\nDate: {fields['date']}\nTime: {fields['time']}\nReason: {fields['reason']}\nStatus: Pending")
+                send_student_notice(admin_notice_address(), "New student appointment request", f"A new appointment request was submitted.\n\nStudent: {user['name']}\nEmail: {user['email']}\nCourse: {user['course']}\nSection: {fields['section']}\nDate: {fields['date']}\nTime: {fields['time']}\nReason: {fields['reason']}\nStatus: Pending")
                 flash("Appointment request submitted. The administrator was notified.", "success")
             except Exception as error:
                 flash(email_failure_message(error, "Appointment request was saved, but the administrator email could not be sent."), "warning")
@@ -414,7 +414,7 @@ def history():
     connection = db()
     bookings = connection.execute("SELECT * FROM bookings WHERE user_id = ? ORDER BY id DESC", (session["user_id"],)).fetchall()
     connection.close()
-    return render_template("history.html", bookings=bookings)
+    return render_template("history.html", bookings=bookings, user=user_check)
 
 @app.route("/booking/<int:booking_id>/edit", methods=["GET", "POST"])
 @login_required
@@ -581,7 +581,7 @@ def send_student_notice(receiver, subject, message):
 @admin_required
 def update_booking_status(booking_id):
     status = request.form.get("status", "Pending")
-    if status not in {"Pending", "Approved", "Declined", "Cancelled", "Rescheduled"}:
+    if status not in {"Pending", "Approved", "Cancelled", "Rescheduled"}:
         flash("Invalid appointment status.", "error")
         return redirect(url_for("admin_dashboard"))
     connection = db()

@@ -5,7 +5,7 @@ from password_security import hash_password
 
 DEMO_ACCOUNTS = [
     ("System Administrator", "ADMIN-001", "admin@aclcbukidnon.com", "Admin@123", "Admin", ""),
-    ("BSIT Sample Student", "02-00-0001", "student@aclcbukidnon.com", "Student@123", "Student", "BSIT"),
+    ("BSIT Sample Student", "02-00-0001", "it.student@aclcbukidnon.com", "Student@123", "Student", "BSIT"),
     ("BSBA Sample Student", "02-00-0002", "bsba.student@aclcbukidnon.com", "Student@123", "Student", "BSBA"),
     ("Sample Staff Member", "STAFF-001", "staff1@aclcbukidnon.com", "Staff@123", "Staff", "Staff"),
 ]
@@ -33,6 +33,6 @@ connection.commit()
 connection.close()
 print("Demo data is ready.")
 print("Admin:   admin@aclcbukidnon.com / Admin@123")
-print("BSIT student: student@aclcbukidnon.com / Student@123")
+print("BSIT student: it.student@aclcbukidnon.com / Student@123")
 print("BSBA student: bsba.student@aclcbukidnon.com / Student@123")
 print("Staff:       staff1@aclcbukidnon.com / Staff@123")

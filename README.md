@@ -27,7 +27,7 @@ The project demonstrates how a web based workflow can organize counseling reques
 - Student profile editing with photo upload, crop, zoom, and reposition controls.
 - Student dashboard watermarks that use the matching BSIT or BSBA logo.
 - Admin booking views with appointment status updates and cancellation notices.
-- Statuses for Pending, Approved, Declined, Cancelled, and Rescheduled appointments.
+- Status labels for Pending, Approved, Cancelled, and Rescheduled appointments.
 - Admin statistics by student year level, student overall, and staff overall.
 - Matplotlib pie charts and PDF statistics export.
 - SMTP health check at `/smtp/health`.
@@ -72,7 +72,7 @@ These accounts are created only when `seed_data.py` is run:
 
 ```text
 Admin:         admin@aclcbukidnon.com / Admin@123
-BSIT student:  student@aclcbukidnon.com / Student@123
+BSIT student:  it.student@aclcbukidnon.com / Student@123
 BSBA student:  bsba.student@aclcbukidnon.com / Student@123
 Staff:         staff1@aclcbukidnon.com / Staff@123
 ```

@@ -39,6 +39,16 @@ def initialize_database(connection=None):
         )'''
     )
 
+    # Rename the original demo BSIT login while preserving its user ID and bookings.
+    cursor.execute(
+        "UPDATE users SET email=?, course='BSIT' WHERE email=? AND NOT EXISTS (SELECT 1 FROM users WHERE email=?)",
+        ("it.student@aclcbukidnon.com", "student@aclcbukidnon.com", "it.student@aclcbukidnon.com"),
+    )
+    cursor.execute(
+        "UPDATE bookings SET course='BSIT' WHERE user_id=(SELECT id FROM users WHERE email=?)",
+        ("it.student@aclcbukidnon.com",),
+    )
+
     cursor.execute("PRAGMA table_info(bookings)")
     booking_columns = {column[1] for column in cursor.fetchall()}
     if "age" not in booking_columns:

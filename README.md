@@ -52,7 +52,7 @@ pip install -r requirements.txt
 
 Create `.env` from `.env.example` and set a private `SECRET_KEY`, `SMTP_EMAIL`, `SMTP_APP_PASSWORD`, and `SMTP_ADMIN_EMAIL`.
 
-For local testing, create demo accounts and sample data:
+For local testing, create demo accounts and one sample appointment for each student course:
 
 ```bash
 python seed_data.py

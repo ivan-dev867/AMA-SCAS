@@ -225,6 +225,7 @@ def login():
             role = user["account_type"].lower()
             return redirect(url_for("admin_dashboard" if role == "admin" else "staff_dashboard" if role == "staff" else "dashboard"))
         flash("The email or password is incorrect.", "error")
+        return redirect(url_for("login"))
     return render_template("login.html")
 
 @app.post("/register/send-code")
